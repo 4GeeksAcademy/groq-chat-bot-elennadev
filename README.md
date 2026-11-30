@@ -1,36 +1,81 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Habla con la Máquina — chat con Groq
 
-## Getting Started
+Prototipo de chat en Next.js que conversa con un modelo de [Groq](https://groq.com) y muestra el consumo de tokens de la sesión. La conversación se guarda en el navegador y sobrevive a una recarga de página.
 
-First, run the development server:
+![Captura de la aplicación](docs/screenshot.png)
+
+## Instalación
+
+Requisitos: Node.js 20+ y una API Key de Groq.
 
 ```bash
+npm install
+cp .env.example .env   # rellena GROQ_API_KEY y GROQ_MODEL
 npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Abre [http://localhost:3000](http://localhost:3000).
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+| Variable | Descripción |
+|---|---|
+| `GROQ_API_KEY` | Clave de la API de Groq. Solo se lee en el servidor. |
+| `GROQ_MODEL` | Modelo a usar (p. ej. `qwen/qwen3.8-27b`). |
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+`.env` no se sube a GitHub; `.env.example` tiene las mismas variables sin valores.
 
-## Learn More
+## Arquitectura
 
-To learn more about Next.js, take a look at the following resources:
+```
+app/
+├── page.tsx              → renderiza <ChatInterface />
+└── api/chat/route.ts     → servidor: llama a Groq con fetch + Bearer token
+components/
+└── chat-interface.tsx    → estado (useState/useEffect) + componentes de UI
+design_references/        → export original de v0 (solo consulta, no se usa en la app)
+docs/                     → spec, plan técnico y tareas
+```
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+Flujo:
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+```
+Usuario → ChatInterface → fetch('/api/chat') → route.ts → Groq API
+                        ←       JSON         ←          ←
+```
 
-## Deploy on Vercel
+En cada petición se envía el **historial completo**: la API de Groq no guarda estado entre llamadas, así que es el cliente quien mantiene la conversación.
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+## Decisión: llamar a Groq desde una API Route
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+Groq se llama desde `app/api/chat/route.ts` (servidor) y no desde el navegador. Así la API Key **nunca llega al navegador**: si el `fetch` se hiciera en el cliente, la clave quedaría visible en el código JavaScript y en la pestaña Network de DevTools.
+
+La llamada sigue haciéndose con **`fetch` nativo**, sin SDKs (`groq-sdk`, `openai`) ni librerías como `axios`, y con las cabeceras escritas a mano en cada petición:
+
+- `Authorization: Bearer <GROQ_API_KEY>`
+- `Content-Type: application/json`
+
+Si algo falla, la API Route registra el error original con `console.error` en el servidor y al usuario solo le llega un mensaje comprensible:
+
+| Caso | Mensaje |
+|---|---|
+| 401 | La clave de la API no es válida. Revisa la configuración. |
+| 429 | Demasiadas peticiones. Espera unos segundos y vuelve a intentarlo. |
+| 5xx | El servicio de IA no está disponible ahora mismo. Inténtalo más tarde. |
+| Fallo de red | No se pudo conectar con el servicio. Comprueba tu conexión. |
+| Otro | Ha ocurrido un error inesperado. Inténtalo de nuevo. |
+
+## Métricas
+
+El panel lateral muestra:
+
+- **Tokens de prompt y de completion**, acumulados durante toda la sesión a partir del objeto `usage` de cada respuesta. El total es la suma de ambos.
+- **Modelo** de la última respuesta.
+- **Tiempo de respuesta** de la última petición, en ms. Se mide en el cliente con `performance.now()`, así que incluye la red y la API Route, no solo la generación del modelo.
+- **Tokens por segundo**: `completion_tokens / (tiempo de respuesta / 1000)`.
+
+Los tokens de prompt crecen en cada turno porque se reenvía todo el historial: es lo esperado.
+
+## Persistencia
+
+Los mensajes y las métricas se guardan en `localStorage` (clave `groq-chat-session`), así que los tokens siguen cuadrando con el historial tras recargar. "Clear conversation" borra el estado y la clave.
+
+Limitaciones: la conversación solo existe en ese navegador y hay una única conversación.
